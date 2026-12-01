@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>скучаю</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const FONT = '"Consolas","DejaVu Sans Mono","Menlo","SF Mono","Roboto Mono","Courier New",monospace';
+  const WORD = 'скучаю';
+  const PERIOD = 18;          // длина одного цикла, сек
+  const RAMP = ' .,:;-=+*cs#%@';
+
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  let W = 0, H = 0, DPR = 1;
+
+  function resize(w, h) {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = w || window.innerWidth;
+    H = h || window.innerHeight;
+    cv.width = Math.round(W * DPR);
+    cv.height = Math.round(H * DPR);
+    if (w) { cv.style.width = w + 'px'; cv.style.height = h + 'px'; }
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+
+  // ---------- детерминированный рандом ----------
+  function hash(n) { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); }
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  const mix = (a, b, t) => a + (b - a) * t;
+
+  // ---------- геометрия розы ----------
+  const LAYERS = [
+    { n: 3, len: 0.30, r0: 0.015, w: 0.20, z0: 0.06 },
+    { n: 4, len: 0.42, r0: 0.040, w: 0.26, z0: 0.03 },
+    { n: 5, len: 0.55, r0: 0.070, w: 0.32, z0: 0.00 },
+    { n: 6, len: 0.68, r0: 0.100, w: 0.38, z0: -0.03 },
+    { n: 7, len: 0.80, r0: 0.130, w: 0.42, z0: -0.07 },
+  ];
+  const NU = 22, NV = 30;
+  const petals = [];
+  LAYERS.forEach((L, li) => {
+    for (let i = 0; i < L.n; i++) {
+      petals.push({
+        li, L,
+        th: (i / L.n) * Math.PI * 2 + li * 0.9 + hash(li * 13 + i) * 0.35,
+        jit: 0.9 + hash(li * 7 + i * 3) * 0.2,
+      });
+    }
+  });
+
+  // массив точек одного кадра (переиспользуется)
+  const total = petals.length * NU * NV;
+  const PX = new Float32Array(total), PY = new Float32Array(total), PZ = new Float32Array(total);
+  const PB = new Float32Array(total), PS = new Float32Array(total);
+  const NX = new Float32Array(total), NY = new Float32Array(total), NZ = new Float32Array(total);
+  for (let i = 0; i < total; i++) PS[i] = hash(i * 0.731 + 5);
+
+  function buildRose(open) {
+    let k = 0;
+    const gx = [], gy = [], gz = [];
+    for (const p of petals) {
+      const { L, li } = p;
+      const lf = li / (LAYERS.length - 1);
+      // внешние лепестки раскрываются раньше и сильнее
+      const o = smooth(0.0, 1.0, open * 1.25 - (1 - lf) * 0.25);
+      const aBase = mix(0.04 + lf * 0.10, 0.22 + lf * 0.80, o);
+      const curl = mix(0.10, 0.55 + lf * 0.75, o);
+      const len = L.len * p.jit * mix(0.75, 1, o);
+      const ce = Math.cos(p.th), se = Math.sin(p.th);
+      // осевая линия лепестка в плоскости (rho, h)
+      const cr = new Float32Array(NV), ch = new Float32Array(NV), ca = new Float32Array(NV);
+      let rho = L.r0, h = L.z0;
+      for (let v = 0; v < NV; v++) {
+        const t = v / (NV - 1);
+        const a = aBase + curl * t * t;
+        cr[v] = rho; ch[v] = h; ca[v] = a;
+        const ds = len / (NV - 1);
+        rho += Math.sin(a) * ds; h += Math.cos(a) * ds;
+      }
+      for (let u = 0; u < NU; u++) {
+        const x = (u / (NU - 1)) * 2 - 1;
+        for (let v = 0; v < NV; v++) {
+          const t = v / (NV - 1);
+          const half = L.w * Math.sqrt(Math.max(0, Math.sin(Math.PI * (0.06 + 0.86 * t)))) * mix(0.8, 1.1, o);
+          const lat = x * half;
+          // лёгкая чашеобразность: края к центру внизу, наружу у кончика
+          const cup = (x * x) * half * (0.35 * (1 - t) - 0.25 * t * o);
+          const a = ca[v];
+          const r = cr[v] - Math.cos(a) * cup;
+          const hh = ch[v] + Math.sin(a) * cup;
+          const reff = Math.max(r, 0.06);
+          const ang = p.th + lat / reff * 0.85;
+          const lin = lat * 0.15;
+          PX[k] = Math.cos(ang) * r - se * lin;
+          PY[k] = hh;
+          PZ[k] = Math.sin(ang) * r + ce * lin;
+          k++;
+        }
+      }
+      // нормали по конечным разностям -> яркость
+      const base = k - NU * NV;
+      for (let u = 0; u < NU; u++) for (let v = 0; v < NV; v++) {
+        const i = base + u * NV + v;
+        const iu = base + Math.min(u + 1, NU - 1) * NV + v, iu0 = base + Math.max(u - 1, 0) * NV + v;
+        const iv = base + u * NV + Math.min(v + 1, NV - 1), iv0 = base + u * NV + Math.max(v - 1, 0);
+        const ax = PX[iu] - PX[iu0], ay = PY[iu] - PY[iu0], az = PZ[iu] - PZ[iu0];
+        const bx = PX[iv] - PX[iv0], by = PY[iv] - PY[iv0], bz = PZ[iv] - PZ[iv0];
+        let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        NX[i] = nx; NY[i] = ny; NZ[i] = nz;
+        const t = v / (NV - 1);
+        const lf2 = li / (LAYERS.length - 1);
+        const edge = Math.abs((u / (NU - 1)) * 2 - 1);
+        // альбедо: тёмное основание, светлые края-кончики, тень по бокам лепестка
+        PB[i] = (0.22 + 0.78 * Math.pow(t, 1.1)) * (0.6 + 0.4 * lf2 * (1 - 0.3 * o) + 0.25 * (1 - lf2) * o)
+              * (1 - 0.7 * Math.pow(edge, 2.5)) * p.jit * (t > 0.92 ? 1.12 : 1);
+      }
+    }
+    return null;
+  }
+
+  // ---------- кадр ----------
+  let grid = null;
+  function frame(T) {
+    const t = T % PERIOD;
+    const first = T < PERIOD;
+
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+
+    const cols = W < H ? 92 : 150;
+    const cw = W / cols;
+    const chh = cw * 1.75;
+    const rows = Math.ceil(H / chh);
+    const N = cols * rows;
+    if (!grid || grid.n !== N) grid = { n: N, z: new Float32Array(N), b: new Float32Array(N), s: new Float32Array(N), f: new Float32Array(N) };
+    grid.z.fill(-1e9); grid.b.fill(0); grid.f.fill(0);
+
+    // фазы
+    const grow = smooth(0.6, 6.0, t);                 // рост из точки
+    const open = smooth(1.2, 7.5, t);                 // раскрытие
+    const diss = smooth(12.8, 16.0, t);               // рассыпание
+    const glowT = smooth(15.0, 16.0, t) * (1 - smooth(16.6, 17.8, t));
+
+    const scale = mix(0.015, 1, Math.pow(grow, 1.6));
+    const spin = T * 0.55;
+    const tilt = 0.8 + 0.1 * Math.sin(T * 0.4);
+    const cx = W / 2, cy = H * 0.43;
+    const size = Math.min(W, H * 0.6) * 0.40;
+    const cs = Math.cos(spin), sn = Math.sin(spin), ct = Math.cos(tilt), st = Math.sin(tilt);
+
+    if (diss < 1 && grow > 0) {
+      buildRose(open);
+      for (let i = 0; i < total; i++) {
+        let x = PX[i] * scale, y = (PY[i] - 0.25) * scale, z = PZ[i] * scale;
+        // вращение вокруг вертикали
+        let x1 = x * cs - z * sn, z1 = x * sn + z * cs;
+        // наклон к зрителю
+        let y2 = y * ct - z1 * st, z2 = y * st + z1 * ct;
+        let fade = 1;
+        if (diss > 0) {
+          const seed = PS[i];
+          const start = (x1 + 1) * 0.28 + seed * 0.25;     // слева направо
+          const d = clamp((diss * 1.5 - start) * 1.1, 0, 1);
+          if (d > 0) {
+            const e = Math.pow(d, 1.4);
+            x1 += e * (0.45 + seed * 1.3) + Math.sin(seed * 40 + e * 5) * 0.18 * e;
+            y2 += e * (0.35 + hash(i + 3.3) * 0.8) + Math.sin(i + T * 3) * 0.05 * d;
+            z2 += (hash(i + 9.1) - 0.5) * e;
+            fade = 1 - d * d;
+          }
+          if (fade <= 0.02) continue;
+        }
+        const persp = 3.2 / (3.2 - z2);
+        const sx = cx + x1 * size * persp;
+        const sy = cy - y2 * size * persp;
+        const gxI = (sx / cw) | 0, gyI = (sy / chh) | 0;
+        if (gxI < 0 || gyI < 0 || gxI >= cols || gyI >= rows) continue;
+        const gi = gyI * cols + gxI;
+        if (z2 > grid.z[gi]) {
+          grid.z[gi] = z2;
+          // нормаль в пространстве камеры
+          let nx = NX[i], ny = NY[i], nz = NZ[i];
+          const nx1 = nx * cs - nz * sn, nz1 = nx * sn + nz * cs;
+          const ny2 = ny * ct - nz1 * st, nz2 = ny * st + nz1 * ct;
+          const lam = Math.abs(nx1 * -0.42 + ny2 * 0.55 + nz2 * 0.72);
+          const rim = Math.pow(1 - Math.abs(nz2), 3) * 0.25;
+          grid.b[gi] = clamp(Math.pow(PB[i] * (0.14 + 0.9 * lam) + rim * PB[i], 1.1), 0, 1);
+          grid.s[gi] = PS[i];
+          grid.f[gi] = fade;
+        }
+      }
+    }
+
+    // рисуем ASCII
+    ctx.textBaseline = 'top';
+    ctx.font = `bold ${Math.round(chh * 0.92)}px ${FONT}`;
+    const tick = Math.floor(T * 8);
+    for (let gi = 0; gi < N; gi++) {
+      const f = grid.f[gi];
+      if (f <= 0) continue;
+      let b = grid.b[gi];
+      // мерцание символов
+      const fl = hash(gi * 1.37 + tick) * 0.12 - 0.06;
+      const bb = clamp(b + fl, 0, 1);
+      const ch = RAMP[1 + Math.min(RAMP.length - 2, Math.floor(bb * (RAMP.length - 1)))];
+      const hue = 335 - bb * 10 + (grid.s[gi] - 0.5) * 12;
+      const sat = 78 - bb * 18;
+      const lig = 16 + bb * 62;
+      ctx.globalAlpha = f * (0.55 + 0.45 * bb);
+      ctx.fillStyle = `hsl(${hue},${sat}%,${lig}%)`;
+      const x = (gi % cols) * cw, y = ((gi / cols) | 0) * chh;
+      ctx.fillText(ch, x, y);
+    }
+    ctx.globalAlpha = 1;
+
+    // светящаяся точка в начале
+    if (t < 2.2) {
+      const a = smooth(0.0, 0.5, t) * (1 - smooth(1.6, 2.2, t));
+      const r = cw * (1.2 + Math.sin(T * 9) * 0.25);
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 4);
+      g.addColorStop(0, `rgba(255,210,230,${0.9 * a})`);
+      g.addColorStop(1, 'rgba(255,120,180,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, r * 4, 0, 7); ctx.fill();
+    }
+
+    // золотое сияние после рассыпания
+    if (glowT > 0) {
+      ctx.font = `bold ${Math.round(chh * 0.92)}px ${FONT}`;
+      const R = 7;
+      const gcx = Math.round(cx / cw), gcy = Math.round(cy / chh);
+      for (let dy = -R; dy <= R; dy++) for (let dx = -R * 2; dx <= R * 2; dx++) {
+        const d = Math.hypot(dx / 2, dy) / R;
+        if (d > 1) continue;
+        const k = Math.min(1, (1 - d) * 1.3) * glowT * (0.7 + 0.3 * hash(dx * 31 + dy * 7 + tick));
+        if (k < 0.08) continue;
+        const ch = RAMP[1 + Math.min(RAMP.length - 2, Math.floor(k * (RAMP.length - 1)))];
+        ctx.globalAlpha = k;
+        ctx.fillStyle = `hsl(${44 - k * 6},95%,${45 + k * 30}%)`;
+        ctx.fillText(ch, (gcx + dx) * cw, (gcy + dy) * chh);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // надпись
+    drawWord(T, first ? t : PERIOD, cx);
+  }
+
+  // маленькое «скучаю», собранное из символов, как цветок
+  let mask = null;
+  function buildMask() {
+    const cw = W / 400, chh = cw * 1.45;            // очень мелкая сетка
+    const targetW = W * 0.14;
+    const oc = document.createElement('canvas');
+    const o = oc.getContext('2d');
+    const FF = '"Arial Black","DejaVu Sans","Helvetica Neue",Arial,sans-serif';
+    o.font = `900 100px ${FF}`;
+    const fs = 100 * targetW / o.measureText(WORD).width;
+    const bandH = fs * 1.4;
+    oc.width = Math.ceil(W); oc.height = Math.ceil(bandH);
+    o.fillStyle = '#fff';
+    o.font = `900 ${fs}px ${FF}`;
+    o.textAlign = 'center'; o.textBaseline = 'middle';
+    o.fillText(WORD, W / 2, bandH / 2);
+    const img = o.getImageData(0, 0, oc.width, oc.height).data;
+    const cols = Math.floor(W / cw), rows = Math.floor(bandH / chh);
+    const x0 = W / 2 - targetW / 2;
+    const cells = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      let a = 0;
+      for (const [fx, fy] of [[0.3, 0.3], [0.7, 0.3], [0.3, 0.7], [0.7, 0.7]]) {
+        const px = Math.floor((c + fx) * cw), py = Math.floor((r + fy) * chh);
+        a += img[(py * oc.width + px) * 4 + 3] / 255;
+      }
+      a /= 4;
+      if (a < 0.25) continue;
+      cells.push({ x: c * cw, y: r * chh, a, k: clamp(((c + 0.5) * cw - x0) / targetW, 0, 0.999), s: hash(r * 999 + c) });
+    }
+    mask = { W, H, cw, chh, bandH, cells };
+  }
+
+  const SCR = '01<>/\\{}[]#%@$&*+=?';
+  function drawWord(T, t, cx) {
+    const startType = 7.2, per = 0.32;
+    if (t < startType) return;
+    if (!mask || mask.W !== W || mask.H !== H) buildMask();
+    const p = (t - startType) / per;
+    const top = H * 0.765 - mask.bandH / 2;
+    const tick = Math.floor(T * 10);
+    const pulse = 0.85 + 0.15 * Math.sin(T * 2.2);
+    ctx.font = `bold ${Math.max(3, mask.chh * 1.05)}px ${FONT}`;
+    ctx.textBaseline = 'top';
+    for (const c of mask.cells) {
+      const local = p - c.k * WORD.length;
+      if (local < 0) continue;
+      let ch, col, al;
+      if (local < 0.9) {
+        ch = SCR[Math.floor(hash(c.s * 13 + tick) * SCR.length)];
+        col = '#fff'; al = 0.7 + 0.3 * hash(c.s * 3 + tick);
+      } else {
+        const b = clamp(c.a * (0.7 + 0.3 * pulse) + hash(c.s * 77 + tick) * 0.14 - 0.07, 0, 1);
+        ch = RAMP[1 + Math.min(RAMP.length - 2, Math.floor(b * (RAMP.length - 1)))];
+        col = `hsl(${334 - b * 8},${85 - b * 15}%,${48 + b * 38}%)`;
+        al = 0.75 + 0.25 * b;
+      }
+      ctx.globalAlpha = al;
+      ctx.fillStyle = col;
+      ctx.fillText(ch, c.x, top + c.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // режим записи видео: window.renderAt(t)
+  window.setupRecord = (w, h) => { resize(w, h); DPR = 1; cv.width = w; cv.height = h; ctx.setTransform(1,0,0,1,0,0); };
+  window.renderAt = (t) => frame(t);
+
+  if (!location.hash.includes('record')) {
+    resize();
+    window.addEventListener('resize', () => resize());
+    let t0 = performance.now();
+    cv.addEventListener('click', () => { t0 = performance.now(); });
+    const loop = (now) => { frame((now - t0) / 1000); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  }
+})();
+</script>
+</body>
+</html>
